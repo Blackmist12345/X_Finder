@@ -155,6 +155,7 @@ select{font:inherit;font-size:16px;border:1px solid var(--line);background:var(-
 /* Google カレンダーの照合 */
 .cal{font-size:11px;border-radius:5px;padding:1px 6px;margin-left:6px;white-space:nowrap;font-weight:500}
 .cal.busy{background:var(--warn-soft);color:var(--warn)}
+.cal.part{color:var(--warn);border:1px dashed var(--warn);padding:0 5px}
 .cal.free{background:var(--ok-soft);color:var(--ok)}
 .calday{display:block}
 .calday+.calday{margin-top:4px}
@@ -514,7 +515,8 @@ const SORT_FACETS=[
   // 活動地域は複数書いてあることがある。全部にチェックが付いたときだけ当てはまる(東京と大阪の人は、大阪のチェックだけでは移さない)
   {k:"area",g:"依頼主",t:"活動地域",v:c=>(c.areas||[]).length?c.areas:["記載なし"],all:true},
   {k:"shoot",g:"案件",t:"撮影場所",v:c=>c.shoot_pref||"不明"},
-  {k:"plan",g:"案件",t:"撮影日の予定",v:c=>{const k=calCheck(c);return !k?"日付不明":k.busy?"予定あり":k.off?"休み":"空き"},show:()=>cal.configured&&!cal.error},
+  // 撮影日が何日もある募集は、全部の日に予定があるときだけ「予定あり」。一部の日だけなら「一部予定あり」(Latte 決定 2026-12-04)
+  {k:"plan",g:"案件",t:"撮影日の予定",v:c=>calLabel(calCheck(c)),show:()=>cal.configured&&!cal.error},
   // 点数は「この点数以下」の数字を1つだけ入れる(rule.score は ["-50"] の形)。値のチェックではなく数字の欄で選ぶ
   {k:"score",g:"案件",t:"点数",num:true,v:()=>[]},
   {k:"type",g:"案件",t:"種類",v:c=>c.case_type||"その他"},
@@ -541,7 +543,7 @@ function ageValues(c){
 }
 const TYPES=["コスプレ撮影","コスパフォ","踊ってみた","ポートレート","イベント","その他"];
 // 値の並び。ここにない値は件数の多い順、記載なし・不明は最後
-const SORT_ORDER={gender:["女性","男性"],plan:["空き","休み","予定あり"],type:TYPES};
+const SORT_ORDER={gender:["女性","男性"],plan:["空き","休み","一部予定あり","予定あり"],type:TYPES};
 const ROLE={mention:"メンション",quoted:"引用元の投稿者",reply_to:"リプライ先",text:"本文から",text_tree:"ツリーの本文から",image:"画像から",image_tree:"ツリーの画像から"};
 // カードの状態。新着=集めた案件が最初に入る(開いても変わらない) / 確認中=一度見て、まだ決めていない案件(自分で移したときだけ)
 // 連絡中=依頼主と連絡している案件(2週間を過ぎても残る) / 受注中=引き受けた案件(2週間を過ぎても残る) / 削除予定=投稿日から14日で消える
@@ -614,21 +616,26 @@ function caseDates(c){
   return [...out].sort();
 }
 // その案件の撮影日に予定があるか。カレンダー未設定・日程不明・範囲外なら null
+// busy=全部の日に予定がある / part=一部の日だけ予定がある。今日より前の日は数えない。
+// カレンダーを読んだ範囲(120日)より先の日は確かめられないので、予定のない日として数える(自動では削除予定に移さない)
 function calCheck(c){
   if(!cal.configured||cal.error)return null;
-  const dates=caseDates(c).filter(d=>(!cal.from||d>=cal.from)&&(!cal.to||d<=cal.to));
+  const all=caseDates(c).filter(d=>!cal.from||d>=cal.from);
+  const dates=all.filter(d=>!cal.to||d<=cal.to),later=all.filter(d=>cal.to&&d>cal.to);
   if(!dates.length)return null;
-  // 「表示方法: 空き」の予定は出さない。「休み」「有給」などは予定ありに数えず、休みとして出す
+  // 「表示方法: 空き」の予定は出さない。「休み」「有給」などは予定ありに数えず、休みとして出す(休みの日は空いている日として数える)
   const days=dates.map(d=>{const all=(cal.days[d]||[]).filter(e=>!e.free);return {d,events:all.filter(e=>!e.off),off:all.filter(e=>e.off)}});
-  const busy=days.some(x=>x.events.length);
-  return {days,busy,off:!busy&&days.some(x=>x.off.length)};
+  const n=days.filter(x=>x.events.length).length;
+  const busy=n===days.length&&!later.length,part=!busy&&n>0;
+  return {days,later,busy,part,off:!busy&&!part&&days.some(x=>x.off.length)};
 }
-function calBadge(c){const k=calCheck(c);return k?`<span class="cal ${k.busy?"busy":"free"}">${k.busy?"予定あり":k.off?"休み":"空き"}</span>`:""}
+const calLabel=k=>!k?"日付不明":k.busy?"予定あり":k.part?"一部予定あり":k.off?"休み":"空き";
+function calBadge(c){const k=calCheck(c);return k?`<span class="cal ${k.busy?"busy":k.part?"part":"free"}">${calLabel(k)}</span>`:""}
 function calDetail(c){
   const k=calCheck(c);
   if(!k){if(cal.configured&&cal.error)return `<dt>予定</dt><dd class="sub">${esc(cal.error)}</dd>`;return ""}
   const ev=e=>`${esc(e.title)}${e.time?` ${esc(e.time)}`:"(終日)"}`;
-  return `<dt>予定</dt><dd>${k.days.map(x=>`<span class="calday">${dayLabel(x.d)} ${x.events.length||x.off.length?[...x.events.map(e=>`<span class="ev">${ev(e)}</span>`),...x.off.map(e=>`<span class="none">${ev(e)}</span>`)].join("、"):'<span class="none">予定なし</span>'}</span>`).join("")}</dd>`;
+  return `<dt>予定</dt><dd>${k.days.map(x=>`<span class="calday">${dayLabel(x.d)} ${x.events.length||x.off.length?[...x.events.map(e=>`<span class="ev">${ev(e)}</span>`),...x.off.map(e=>`<span class="none">${ev(e)}</span>`)].join("、"):'<span class="none">予定なし</span>'}</span>`).join("")}${k.later.map(d=>`<span class="calday">${dayLabel(d)} <span class="none">先の日なので未確認</span></span>`).join("")}</dd>`;
 }
 async function api(path){const r=await fetch(path,{credentials:"same-origin"});if(!r.ok)throw new Error(`${r.status}`);return r.json()}
 async function postJson(path,body){
@@ -1162,7 +1169,7 @@ const HELP=[
   <li><b>削除予定</b>: 投稿日から14日で消えます。</li></ul>
   <p>新着・確認中のカードは、元のポストが消されていないかを決まった間隔で確かめます(Notion【5】の「削除確認の頻度(時間)」、0 で確かめない)。見られなくなっていたら「元のポストが見られません」の印を付けて削除予定に移します。印の付いたカードを自分で戻したときは、もう確かめません。連絡中・受注中・削除予定は確かめません(自分で動いている案件が勝手に移らないように)。</p>
   <p>点数は Notion の【3】点数表だけで決まります。区分ごとに、種類・撮影場所の都道府県(読めなければ本文の地名)・本文に出てくる語・作品・イベントに当たった行の点を足し、プラスの点のときは依頼主の FF率(フォロワー数÷フォロー数)を倍率として掛けます(0.5〜1.5倍。幅は【4】基本設定で変えられる)。点数は −100〜+100 で、内訳は詳細で見られます。点数表に当たった作品は、カードの「作品」の行に点が出ます(マイナスは赤)。点数表を変えると、そのあとに取得したポストから新しい点数になります。</p>
-  <p>日程の横の「予定あり / 空き / 休み」は Google カレンダーとの照合です。依頼主の名前の横には、プロフィールから読んだ性別・年齢が出ます(未成年は赤)。活動地域はカードの「活動地域」の行に出ます(書いていない人は「記載なし」)。</p>
+  <p>日程の横の「予定あり / 一部予定あり / 空き / 休み」は Google カレンダーとの照合です。撮影日が何日もある募集は、全部の日に予定があるときだけ「予定あり」、一部の日だけなら「一部予定あり」です(休みの日と、120日より先の日は予定のない日として数えます)。依頼主の名前の横には、プロフィールから読んだ性別・年齢が出ます(未成年は赤)。活動地域はカードの「活動地域」の行に出ます(書いていない人は「記載なし」)。</p>
   <p>一番上で下に引っぱると再読み込みします。下へスクロールすると上部がたたまれます。</p>`],
  ["ポストを追加(手動追加)",`<p>設定の「ポストを追加」に X のポストの URL を1件ずつ貼ると、次の収集(10分ごと)で取り込みます。</p>
   <ul><li><b>出かた</b>: 「新着」に、並び順に関係なくいちばん上に出ます。カードと詳細に「手動」のタグが付きます。絞り込みの「追加のしかた」で手動追加のカードだけを出せます。</li>
@@ -1177,7 +1184,7 @@ const HELP=[
   <li><b>活動地域</b>: 読み取れる地域を最初から全部並べています。地方(関西・東海など)、都道府県(地方ごとの行)、都市(名古屋・神戸・仙台など)の3つで、市の名前で書いている人はその市の値になります(名古屋の人は「愛知」ではなく「名古屋」)。今の新着にいない地域は薄い字です。「たたむ」で今の新着にある値とチェックした値だけになり、「すべて出す」で戻ります。いくつも書いてある人は、その全部にチェックが付いたときだけ当てはまります(東京と大阪の人は、大阪だけのチェックでは移りません)。</li>
   <li><b>点数</b>: 数字を入れると、その点数以下(ちょうどその点数も含む)の新着が当てはまります(例: −50)。空欄なら使いません。対象外にしたい作品は点数表で大きなマイナスにしておくと、ここで削除予定に回せます。</li>
   <li><b>年齢</b>: 未成年と5歳刻み(18〜19、20〜24 … 50以上)、「成人済み」とだけ書いている人の「成人(年齢不明)」、記載なしを並べています。「20代」「30↑」のように幅がある人は、当てはまる刻みの全部にチェックが付いたときだけ当てはまります(20代の人は 20〜24 と 25〜29 の両方)。</li>
-  <li><b>撮影場所</b>はスタジオや会場の都道府県(本文・イベントの一覧・画像から)です。イベントの一覧にないイベントは、AIが知っている開催地を使い(カードに「推定」)、そのイベントを一覧に足します。間違いは Notion の一覧で直すと次から使われます。47都道府県を地方ごとの行で最初から全部並べ、分からない案件は「不明」です。「たたむ」で今ある値だけになります。<b>撮影日の予定</b>は Google カレンダーとの照合で、つながっているときだけ出ます(休みの予定は「休み」)。</li>
+  <li><b>撮影場所</b>はスタジオや会場の都道府県(本文・イベントの一覧・画像から)です。イベントの一覧にないイベントは、AIが知っている開催地を使い(カードに「推定」)、そのイベントを一覧に足します。間違いは Notion の一覧で直すと次から使われます。47都道府県を地方ごとの行で最初から全部並べ、分からない案件は「不明」です。「たたむ」で今ある値だけになります。<b>撮影日の予定</b>は Google カレンダーとの照合で、つながっているときだけ出ます(休みの予定は「休み」)。撮影日が何日もある募集は、全部の日に予定があるときだけ「予定あり」、一部の日だけなら「一部予定あり」です。</li>
   <li><b>ホームの自動仕分けボタン</b>: チェックがあるとき、使っているプリセットの名前(なければ「プリセットなし」)が出ます。</li>
   <li><b>今すぐ削除予定にする</b>: 今の新着で当てはまるものを全部移します。あとから「元に戻す」で戻せます。</li>
   <li><b>プリセット</b>: 選べるのは1つだけで、タップするとそのチェックに切り替わります。選んだあとにチェックを変えると「プリセットなし」になり、「＋ 新しいプリセットとして保存」で名前を付けて保存できます(同じ名前は上書き)。× で消せます。チェックとプリセットはどの端末でも同じです。</li></ul>`],
@@ -1199,7 +1206,7 @@ const HELP=[
   <li>付けたい状態がもう付いているカードをスワイプすると、その状態が外れて新着に戻ります。</li>
   <li>「何もしない」を選ぶと、その向きにはスワイプしません。</li></ul>`],
  ["Google カレンダーのつなぎ方",`<p>Google カレンダーの「設定」→ 予定表を選ぶ →「iCal 形式の非公開 URL」をコピーし、GitHub のリポジトリの Settings → Secrets and variables → Actions に、名前 GCAL_ICS_URL で登録します(チャットには貼らないでください)。次に X Finder を公開し直すと使えます。複数の予定表は改行で区切って入れられます。</p>
-  <p>予定は X Finder の中で見るだけで、保存しません。予定名に「休み」「有給」などの言葉(Notion の基本設定「休みとみなす予定の言葉」)が入っている予定は、予定ありに数えず「休み」と出します。</p>`],
+  <p>予定は X Finder の中で見るだけで、保存しません。予定名に「休み」「有給」などの言葉(Notion の基本設定「休みとみなす予定の言葉」)が入っている予定は、予定ありに数えず「休み」と出します。撮影日が何日もある募集は、全部の日に予定があるときだけ「予定あり」になり、自動仕分けで「予定あり」にチェックしていても一部の日だけ予定がある募集(「一部予定あり」)は移しません。</p>`],
  ["設定",`<ul><li><b>画面の色・文字のフォント</b>: この端末に保存します。数字(点数・件数)の書体は変わりません。</li>
   <li><b>スワイプ</b>: データベースに保存するので、どの端末でも同じです。</li>
   <li><b>対象外のポスト</b>: AI が募集ではないと判断したポストを確認用に見られます。上の「戻る」でふだんの一覧に戻ります。</li>
