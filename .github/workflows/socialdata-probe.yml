@@ -1,11 +1,11 @@
-name: SocialData probe
+name: Search provider probe
 
 # 試作: TwitterAPI.io の代わりに SocialData で取れるかを確かめる(何も保存しない)。
 # 試作用のブランチに push したときだけ動く。本番の収集(Collect)には関係しない。
 on:
   push:
     branches: ['claude/project-thread-c3bdwl']
-    paths: ['finder/socialdata_probe.py', '.github/workflows/socialdata-probe.yml']
+    paths: ['finder/getxapi_probe.py']
 
 permissions:
   contents: read
@@ -27,4 +27,5 @@ jobs:
           D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
           NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
           SOCIALDATA_API_KEY: ${{ secrets.SOCIALDATA_API_KEY }}
-        run: python -u -m finder.socialdata_probe
+          GETXAPI_API_KEY: ${{ secrets.GETXAPI_API_KEY }}
+        run: python -u -m finder.getxapi_probe
