@@ -133,6 +133,30 @@ def main():
            f"- 検索式の長さ: {len(query)}字(除外語 {len(used)}語を式に入れ、{len(overflow)}語はあとで取り除く分)"]
     items = 0
 
+    # 0. どの書き方なら検索が通るか(1ページだけ、件数と HTTP の番号だけ出す)
+    base = collect.base_query(kw["group_a"], kw["group_b"])
+    now = time.time() - 60
+    since, until = int(now - 3 * 3600), int(now)
+    d_since = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%d_%H:%M:%S_UTC")
+    d_until = datetime.fromtimestamp(until, timezone.utc).strftime("%Y-%m-%d_%H:%M:%S_UTC")
+    tests = [
+        ("簡単な語1つ", "コスプレ"),
+        ("簡単な語1つ + since_time/until_time", f"コスプレ since_time:{since} until_time:{until}"),
+        ("簡単な語1つ + since/until(日時)", f"コスプレ since:{d_since} until:{d_until}"),
+        ("今の式(除外語なし)", base),
+        ("今の式(除外語あり)", query),
+        ("今の式(除外語なし) + since_time/until_time", f"{base} since_time:{since} until_time:{until}"),
+        ("今の式(除外語あり) + since_time/until_time", f"{query} since_time:{since} until_time:{until}"),
+    ]
+    out += ["", "### 0. 検索の書き方ごとの結果(1ページ目だけ)"]
+    for label, q in tests:
+        res = http.get(BASE + "/twitter/search", params={"query": q, "type": "Latest"}, timeout=60)
+        n = len((res.json() or {}).get("tweets") or []) if res.status_code == 200 else 0
+        items += n
+        msg = "" if res.status_code == 200 else f" {res.text[:120]}"
+        out.append(f"- {label}({len(q)}字): HTTP {res.status_code}、{n}件{msg}")
+        time.sleep(1)
+
     # 1. 過去の時間枠で見比べる
     s_ts, e_ts = ts(COMPARE_START), ts(COMPARE_END)
     saved = d1.query("SELECT id FROM posts WHERE source = 'search' AND created_at >= ? AND created_at < ?",
