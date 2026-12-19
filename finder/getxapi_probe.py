@@ -1,4 +1,4 @@
-"""(2026-12-20 01:24 GetXAPI)試作: GetXAPI の検索で今の収集と同じことができるかを確かめる(何も保存しない)。
+"""(2026-12-20 01:30 GetXAPI)試作: GetXAPI の検索で今の収集と同じことができるかを確かめる(何も保存しない)。
 
 無料分($0.10 ≈ 100回)を使い切らないよう、呼び出しは合計30回以内に抑える。
 公開リポジトリの Actions ログに出るので、本文・ID・アカウント名は出さず、件数と項目名だけを出す。
@@ -32,7 +32,18 @@ def call(http, budget, q, cursor=None):
     params = {"q": q, "product": "Latest"}
     if cursor:
         params["cursor"] = cursor
-    res = http.get(URL, params=params, timeout=60)
+    tries = []
+    for attempt in range(6):  # 429(混雑)は retry_after を見て待ってやり直す
+        res = http.get(URL, params=params, timeout=60)
+        tries.append(res.status_code)
+        if res.status_code != 429 and res.status_code < 500:
+            break
+        try:
+            wait = float((res.json() or {}).get("retry_after") or 0)
+        except ValueError:
+            wait = 0
+        time.sleep(max(wait, 2 ** attempt))
+    budget.retries = getattr(budget, "retries", 0) + len(tries) - 1
     if res.status_code != 200:
         return None, f"HTTP {res.status_code}: {res.text[:150]}"
     return res.json(), None
@@ -133,7 +144,7 @@ def main():
             f"- 両方にある: {len(both)}" + (f"(保存分の {len(both) / len(saved_ids):.0%})" if saved_ids else ""),
             f"- 保存分にだけある: {len(saved_ids - got)}、GetXAPI にだけある: {len(got - saved_ids)}"]
 
-    out += ["", f"呼び出し回数: {budget.calls}回(約 ${budget.calls * 0.001:.3f})"]
+    out += ["", f"やり直し(429 など): {getattr(budget, 'retries', 0)}回", f"呼び出し回数: {budget.calls}回(約 ${budget.calls * 0.001:.3f})"]
     sample = first or next(iter(found.values()), None)
     if sample:
         out += ["", "### ポストの項目(中身は出さない)"] + shape(sample)
