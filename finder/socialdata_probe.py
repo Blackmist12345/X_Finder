@@ -133,6 +133,15 @@ def main():
            f"- 検索式の長さ: {len(query)}字(除外語 {len(used)}語を式に入れ、{len(overflow)}語はあとで取り除く分)"]
     items = 0
 
+    # 使用量: 直近30日の TwitterAPI.io の件数(costs の units を用途ごとに)
+    since30 = datetime.fromtimestamp(time.time() - 30 * 86400, timezone.utc).isoformat()
+    rows = d1.query("SELECT CASE WHEN note LIKE '収集%' THEN '検索' ELSE note END AS kind, COUNT(*) AS n, "
+                    "SUM(units) AS units, SUM(usd) AS usd FROM costs WHERE at >= ? AND service = 'twitterapi.io' "
+                    "GROUP BY kind ORDER BY units DESC", [since30])
+    out += ["", "### 直近30日の TwitterAPI.io の使用量"]
+    for r in rows:
+        out.append(f"- {r['kind']}: {r['units'] or 0:,}件({r['n']:,}回、${(r['usd'] or 0):.2f})")
+
     # 0. どの書き方なら検索が通るか(1ページだけ、件数と HTTP の番号だけ出す)
     base = collect.base_query(kw["group_a"], kw["group_b"])
     now = time.time() - 60
