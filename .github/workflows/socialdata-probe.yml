@@ -30,5 +30,4 @@ jobs:
           GETXAPI_API_KEY: ${{ secrets.GETXAPI_API_KEY }}
           REDLY_API_KEY: ${{ secrets.REDLY_API_KEY }}
         run: |
-          if [ -n "$GETXAPI_API_KEY" ]; then python -u -m finder.getxapi_probe || echo "GetXAPI の確認が途中で止まりました"; fi
           if [ -n "$REDLY_API_KEY" ]; then python -u -m finder.redly_probe; else echo "REDLY_API_KEY はまだありません"; fi
