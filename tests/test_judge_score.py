@@ -178,7 +178,7 @@ def test_production_judges_and_scores(wired, monkeypatch, make_tweet):
     d1, summary = wired
     tweets = [make_tweet("1", text="都内スタジオでカメラマンさん募集"), make_tweet("2", text="被写体さん募集", author_id="101"),
               make_tweet("3", text="大阪でカメラマン募集", author_id="102")]
-    monkeypatch.setattr(collect, "fetch", lambda *a, **k: (tweets, 1))
+    monkeypatch.setattr(collect, "fetch", lambda *a, **k: (tweets, 1, {}))
     fake = FakeGemini({"2": ai_result("2", wants_photographer=False), "3": ai_result("3", prefecture="大阪府")})
     real_judge = judge.judge
     monkeypatch.setattr(judge, "judge", lambda *a, **k: real_judge(*a[:5], session=fake))
@@ -201,7 +201,7 @@ def test_production_judges_and_scores(wired, monkeypatch, make_tweet):
 
 def test_failed_judge_keeps_posts_waiting(wired, monkeypatch, make_tweet):
     d1, summary = wired
-    monkeypatch.setattr(collect, "fetch", lambda *a, **k: ([make_tweet("1")], 1))
+    monkeypatch.setattr(collect, "fetch", lambda *a, **k: ([make_tweet("1")], 1, {}))
     real_judge = judge.judge
     monkeypatch.setattr(judge, "judge", lambda *a, **k: real_judge(*a[:5], session=FakeGemini(status=403)))
     monkeypatch.setenv("MODE", "production")
@@ -212,7 +212,7 @@ def test_failed_judge_keeps_posts_waiting(wired, monkeypatch, make_tweet):
 
 def test_dry_run_judges_without_saving(wired, monkeypatch, make_tweet):
     d1, summary = wired
-    monkeypatch.setattr(collect, "fetch", lambda *a, **k: ([make_tweet("1")], 1))
+    monkeypatch.setattr(collect, "fetch", lambda *a, **k: ([make_tweet("1")], 1, {}))
     real_judge = judge.judge
     monkeypatch.setattr(judge, "judge", lambda *a, **k: real_judge(*a[:5], session=FakeGemini()))
     monkeypatch.setenv("MODE", "dry_run")
@@ -254,7 +254,7 @@ def test_production_waits_until_batch_is_full(wired, monkeypatch, make_tweet):
     d1, summary = wired
     tables = good_tables()  # まとめて判定する件数 = 20
     monkeypatch.setattr(run_collect, "Notion", lambda key: setup(d1, tables))
-    monkeypatch.setattr(collect, "fetch", lambda *a, **k: ([make_tweet("1")], 1))
+    monkeypatch.setattr(collect, "fetch", lambda *a, **k: ([make_tweet("1")], 1, {}))
     fake = FakeGemini()
     real_judge = judge.judge
     monkeypatch.setattr(judge, "judge", lambda *a, **k: real_judge(*a[:5], session=fake))

@@ -60,7 +60,8 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
           NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
-          TWITTERAPI_KEY: ${{ secrets.TWITTERAPI_KEY }}
+          REDLY_API_KEY: ${{ secrets.REDLY_API_KEY }}
+          SOCIALDATA_API_KEY: ${{ secrets.SOCIALDATA_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           MODE: ${{ github.event.inputs.mode || 'production' }}

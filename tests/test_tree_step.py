@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from finder import judge, judge_step, store, tree_step
+from finder import judge, judge_step, store, tree_step, xsource
+from tests.conftest import FakeSocialData
 
 CONFIG = {
     "basic": {"為替レート(円/ドル)": 150},
@@ -11,29 +12,13 @@ CONFIG = {
 }
 
 
-class FakeResponse:
-    def __init__(self, data, status=200):
-        self.status_code, self._data, self.text = status, data, str(data)
-
-    def json(self):
-        return self._data
-
-
-class FakeSession:
-    """Get Tweets by IDs の代わり。remote にあるポストだけ返す。"""
-
-    def __init__(self, remote):
-        self.remote, self.calls = remote, []
-
-    def get(self, url, headers=None, params=None, timeout=None):
-        ids = params["tweet_ids"].split(",")
-        self.calls.append(ids)
-        return FakeResponse({"status": "success", "msg": "", "tweets": [self.remote[i] for i in ids if i in self.remote]})
+class FakeSession(FakeSocialData):
+    """SocialData の tweets-by-ids の代わり。remote にあるポストだけ返す。"""
 
 
 @pytest.fixture(autouse=True)
 def no_sleep(monkeypatch):
-    monkeypatch.setattr(tree_step.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xsource.time, "sleep", lambda s: None)
 
 
 def collect(d1, tweets):

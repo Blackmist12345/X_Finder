@@ -24,7 +24,7 @@ ROWS_READ_KEY = "d1_rows_read"       # 今日(UTC)の収集で D1 が読んだ�
 ZERO_SINCE_KEY = "zero_fetch_since"   # 0件が続き始めた時刻(取れたら消す)
 ZERO_ALERTED_KEY = "zero_fetch_alerted"  # 0件が続いていることを知らせたか(1回だけ失敗にしてメールを出す)
 ZERO_ALERT_HOURS = 6        # 夜でもふつうはこの時間までに1件は取れる
-FAIL_SINCE_KEY = "fetch_fail_since"      # TwitterAPI.io の一時的な失敗(遅い・混雑・不調)が続き始めた時刻(取れたら消す)
+FAIL_SINCE_KEY = "fetch_fail_since"      # 検索先(Redly・SocialData)の一時的な失敗(遅い・混雑・不調)が続き始めた時刻(取れたら消す)
 FAIL_ALERTED_KEY = "fetch_fail_alerted"  # 続いていることを知らせたか(1回だけ失敗にしてメールを出す)
 FAIL_ALERT_HOURS = 1        # 一時的な失敗がこの時間続いたら知らせる。失敗した回は検索時間枠を進めないので、次に取れた回で取り戻せる
 JST = timezone(timedelta(hours=9))
@@ -92,6 +92,7 @@ def main():
     backfill = mode == "backfill"   # 保存はするが、前回の終わりではなく HOURS 時間前から取り直す(取りこぼしの回収)
     production = mode == "production" or backfill
 
+    keys = collect.Keys(os.environ.get("REDLY_API_KEY"), os.environ.get("SOCIALDATA_API_KEY"))
     d1 = D1.from_env()
     notion = Notion(os.environ.get("NOTION_API_KEY"))
     config, warnings = load_config(notion, d1)
@@ -104,7 +105,7 @@ def main():
     if mode == "diagnose":
         excluded = [(n, collect.build_query(kw["group_a"], kw["group_b"], config["search_excludes"], max_excludes=n)[0])
                     for n in search_diag.EXCLUDE_COUNTS]
-        lines, _ = search_diag.run(os.environ.get("TWITTERAPI_KEY"), query, collect.base_query(kw["group_a"], kw["group_b"]),
+        lines, _ = search_diag.run(os.environ.get("REDLY_API_KEY"), query, collect.base_query(kw["group_a"], kw["group_b"]),
                                    until_ts - hours * 3600, until_ts, jst, excluded_queries=excluded)
         write_summary(lines)
         return
@@ -142,7 +143,7 @@ def main():
 
     diag = []
     try:
-        tweets, calls = collect.fetch(os.environ.get("TWITTERAPI_KEY"), query, since_ts, until_ts, diag=diag,
+        tweets, calls, costs = collect.fetch(keys, query, since_ts, until_ts, diag=diag,
                                      max_pages=collect.BACKFILL_MAX_PAGES if backfill else collect.MAX_PAGES)
     except collect.CollectError as e:
         if production:
@@ -160,7 +161,7 @@ def main():
     head += [f"- 検索の返事: {d}" for d in diag[:3]]
     alert_zero = production and zero_streak(d1, len(tweets), since_ts, until_ts, warnings)
 
-    usd = collect.cost_usd(len(tweets), calls)
+    usd = sum(c[1] for c in costs.values())
     existing = store.existing_post_ids(d1, [str(t.get("id")) for t in tweets])
     fresh = [t for t in tweets if str(t.get("id")) not in existing]
 
@@ -189,7 +190,9 @@ def main():
             store.save_links(d1, store.link_rows(fresh))
         except Exception as e:  # リンクが保存できなくても収集は続ける
             warnings.append(f"プロフィールのリンクを保存できませんでした: {e}")
-        store.record_cost(d1, "twitterapi.io", len(tweets), usd, f"収集 run {run_id}")
+        for service, (units, service_usd) in costs.items():
+            if units:
+                store.record_cost(d1, service, units, service_usd, f"収集 run {run_id}")
         d1.set_meta(WINDOW_KEY, until_ts)
         d1.query("UPDATE runs SET finished_at = ?, status = 'ok', fetched = ?, new_posts = ?, api_calls = ?, cost_usd = ? WHERE id = ?",
                  [store.now_iso(), len(tweets), len(fresh), calls, usd, run_id])
@@ -207,11 +210,11 @@ def main():
     for w in warnings:
         lines.append(f"- ⚠️ {w}")
     try:
-        lines += manual_step.run(d1, config, production, os.environ.get("TWITTERAPI_KEY"))
+        lines += manual_step.run(d1, config, production, keys.socialdata)
     except Exception as e:  # 取り込めなくても収集の結果は残す(受付は残るので次の収集でもう一度)
         lines += ["", f"- ⚠️ 手動追加のポストを取り込めませんでした: {e}"]
     try:
-        lines += tree_step.run(d1, config, production, os.environ.get("TWITTERAPI_KEY"))
+        lines += tree_step.run(d1, config, production, keys.socialdata)
     except Exception as e:  # 遡れなくても収集の結果は残す(次の収集でもう一度遡る)
         lines += ["", f"- ⚠️ 引用元・返信元を遡れませんでした: {e}"]
     lines += judge_step.run(d1, config, production, {k: os.environ.get(k) for k in judge.KEY_NAMES.values()},
@@ -225,7 +228,7 @@ def main():
     except Exception as e:  # 拾えなくても収集・判定の結果は残す(次の収集でもう一度)
         lines += ["", f"- ⚠️ 本文から X の ID を拾えませんでした: {e}"]
     try:
-        lines += account_step.run(d1, config, production, os.environ.get("TWITTERAPI_KEY"))
+        lines += account_step.run(d1, config, production, keys.socialdata)
     except Exception as e:  # 調べられなくても収集・判定の結果は残す(次の収集でもう一度)
         lines += ["", f"- ⚠️ 画像・本文から読んだアカウントのフォロワー数を取れませんでした: {e}"]
     try:
@@ -233,7 +236,7 @@ def main():
     except Exception as e:  # リンク先が読めなくても収集・判定の結果は残す
         lines += ["", f"- ⚠️ プロフィールのリンク先を読めませんでした: {e}"]
     try:
-        lines += deleted_step.run(d1, config, production, os.environ.get("TWITTERAPI_KEY"))
+        lines += deleted_step.run(d1, config, production, keys.socialdata)
     except Exception as e:  # 確かめられなくても収集・判定の結果は残す(次の収集でもう一度試す)
         lines += ["", f"- ⚠️ 削除ポスト確認ができませんでした: {e}"]
     lines += month_cost_lines(d1, basic, production)
@@ -248,7 +251,7 @@ def main():
 
 
 def fail_streak(d1, now_ts, notes):
-    """TwitterAPI.io の一時的な失敗が続いた時間を数える。メールを出すべき回だけ True を返す。
+    """検索先の一時的な失敗が続いた時間を数える。メールを出すべき回だけ True を返す。
 
     短い間の失敗はメールを出さずに終える(次に取れた回で、進めなかった検索時間枠の分を取り戻す)。
     FAIL_ALERT_HOURS 続いたら1回だけ失敗にして GitHub からメールを出す。取れたら数え直す。
@@ -259,14 +262,14 @@ def fail_streak(d1, now_ts, notes):
         d1.set_meta(FAIL_SINCE_KEY, start)
     hours = (now_ts - start) / 3600
     if hours < FAIL_ALERT_HOURS:
-        notes.append(f"TwitterAPI.io の一時的な失敗なので、メールは出していません({jst(start)} から。"
+        notes.append(f"検索先(Redly・SocialData)の一時的な失敗なので、メールは出していません({jst(start)} から。"
                      f"{FAIL_ALERT_HOURS}時間続いたら1回だけ知らせます)")
         return False
     if d1.get_meta(FAIL_ALERTED_KEY):
-        notes.append(f"⚠️ {jst(start)} から約{hours:.1f}時間、TwitterAPI.io から取れていません(メールは送信済み)")
+        notes.append(f"⚠️ {jst(start)} から約{hours:.1f}時間、検索先(Redly・SocialData)から取れていません(メールは送信済み)")
         return False
     d1.set_meta(FAIL_ALERTED_KEY, True)
-    notes.append(f"⚠️ {jst(start)} から約{hours:.1f}時間、TwitterAPI.io から取れていません。TwitterAPI.io の状態を確かめてください")
+    notes.append(f"⚠️ {jst(start)} から約{hours:.1f}時間、検索先(Redly・SocialData)から取れていません。両サービスの状態と残高を確かめてください")
     return True
 
 
@@ -292,7 +295,7 @@ def zero_streak(d1, fetched, since_ts, until_ts, warnings):
     if hours < ZERO_ALERT_HOURS:
         return False
     warnings.append(f"{jst(start)} から約{hours:.0f}時間、ポストが1件も取れていません。"
-                    "Notion【1】の検索語と TwitterAPI.io の状態を確かめてください")
+                    "Notion【1】の検索語と Redly の状態を確かめてください")
     if d1.get_meta(ZERO_ALERTED_KEY):
         return False
     d1.set_meta(ZERO_ALERTED_KEY, True)

@@ -10,26 +10,31 @@ NOW = datetime(2026, 11, 3, tzinfo=timezone.utc)
 class FakeResp:
     def __init__(self, data, status=200):
         self.status_code, self._data, self.text = status, data, json.dumps(data)
+        self.content, self.headers = b"x", {}
 
     def json(self):
         return self._data
 
 
 class FakeSession:
-    """Get User Info の代わり。remote[小文字の ID] = 返す答え。"""
+    """SocialData のプロフィールの代わり。remote[小文字の ID] = (HTTP の番号, 返す答え)。無い ID は 404。"""
 
     def __init__(self, remote):
         self.remote, self.calls = remote, []
 
     def get(self, url, headers=None, params=None, timeout=None):
-        h = params["userName"]
+        h = url.rsplit("/", 1)[-1]
         self.calls.append(h)
-        return FakeResp(self.remote.get(h, {"status": "error", "msg": "user not found"}))
+        status, data = self.remote.get(h, (404, {"status": "error", "message": "User not found"}))
+        return FakeResp(data, status)
 
 
 def ok(uid, name, followers, following):
-    return {"status": "success", "data": {"id": uid, "userName": name, "name": f"名前{uid}", "followers": followers,
-                                          "following": following, "profilePicture": f"https://pbs.twimg.com/{uid}.jpg"}}
+    return 200, {"id_str": uid, "screen_name": name, "name": f"名前{uid}", "followers_count": followers,
+                 "friends_count": following, "profile_image_url_https": f"https://pbs.twimg.com/{uid}.jpg"}
+
+
+FROZEN = (403, {"status": "error", "message": "User is suspended"})
 
 
 def read(d1, pid, handles, at="2026-11-02T00:00:00+00:00"):
@@ -41,7 +46,7 @@ def test_looks_up_new_handles_and_saves_to_ledger(d1, monkeypatch):
     monkeypatch.setattr(account_step.time, "sleep", lambda s: None)
     read(d1, "1", ["Cos_A", "typo_x", "frozen"])
     s = FakeSession({"cos_a": ok("500", "Cos_A", 443, 296),
-                     "frozen": {"status": "success", "data": {"unavailable": True, "unavailableReason": "Suspended"}}})
+                     "frozen": FROZEN})
     lines = account_step.run(d1, CONFIG, True, "k", session=s, now=NOW)
     assert sorted(s.calls) == ["cos_a", "frozen", "typo_x"]
     u = d1.query("SELECT username, followers, following, profile_image FROM users WHERE id = '500'")[0]
@@ -49,7 +54,7 @@ def test_looks_up_new_handles_and_saves_to_ledger(d1, monkeypatch):
     got = {r["handle"]: r["result"] for r in d1.query("SELECT handle, result FROM handle_lookups")}
     assert got == {"cos_a": "ok", "typo_x": "not_found", "frozen": "unavailable"}
     cost = d1.query("SELECT service, units, usd FROM costs")[0]
-    assert cost == {"service": "twitterapi.io", "units": 3, "usd": 3 * 18 / 100_000}
+    assert cost == {"service": "socialdata", "units": 3, "usd": 3 * 0.0002}
     assert any("取れた 1人" in l and "いない ID 1人" in l and "凍結など 1人" in l for l in lines)
 
     # 2 回目は調べない(7 日以内)
@@ -75,7 +80,7 @@ def test_stops_after_repeated_failures_and_retries_next_time(d1, monkeypatch):
 
     class Broken(FakeSession):
         def get(self, url, headers=None, params=None, timeout=None):
-            self.calls.append(params["userName"])
+            self.calls.append(url.rsplit("/", 1)[-1])
             return FakeResp({"error": "bad key"}, status=401)
 
     s = Broken({})
@@ -88,7 +93,7 @@ def test_stops_after_repeated_failures_and_retries_next_time(d1, monkeypatch):
 def test_does_nothing_without_key_or_in_trial(d1):
     read(d1, "1", ["cos_a"])
     assert account_step.run(d1, CONFIG, False, "k") == []
-    assert "TWITTERAPI_KEY" in account_step.run(d1, CONFIG, True, None)[-1]
+    assert "SOCIALDATA_API_KEY" in account_step.run(d1, CONFIG, True, None)[-1]
 
 
 def test_looks_up_handles_fixed_by_hand(d1):

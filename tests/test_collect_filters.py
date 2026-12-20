@@ -1,4 +1,7 @@
-from finder import collect, filters
+import requests
+
+from finder import collect, filters, xsource
+from tests.conftest import to_sd, tweet
 
 
 def test_build_query_fills_by_score_and_reports_overflow():
@@ -23,9 +26,9 @@ def test_build_query_caps_number_of_excludes():
     assert used == [f"語{i}" for i in range(collect.MAX_QUERY_EXCLUDES)] and len(overflow) == 5
 
 
-def test_cost_uses_per_tweet_price_with_per_call_minimum():
-    assert collect.cost_usd(100, 5) == 100 * 15 / 100_000
-    assert collect.cost_usd(0, 2) == 2 * 15 / 100_000
+def test_cost_is_socialdata_price_per_returned_post():
+    assert collect.cost_usd(100, 5) == 100 * 0.0002
+    assert collect.cost_usd(0, 2) == 0
 
 
 def test_penalty_word_does_not_match_inside_tokyo():
@@ -42,41 +45,73 @@ def test_skip_reason(make_tweet):
 
 
 class FakeResponse:
-    def __init__(self, status, data):
+    def __init__(self, status, data, headers=None):
         self.status_code, self._data, self.text = status, data, str(data)
+        self.content, self.headers = b"x", headers or {}
 
     def json(self):
         return self._data
 
 
+def redly(ids, cursor=None, cost=None):
+    """Redly の検索の返事(1ページ)。"""
+    return FakeResponse(200, {"data": [{"id": str(i), "url": f"https://x.com/u/status/{i}", "text": "t",
+                                        "published_at": "2026-12-20T00:00:00Z", "author": {"handle": "u", "name": "n"}}
+                                       for i in ids],
+                              "has_more": bool(cursor), "next_cursor": cursor,
+                              "usage": {"cost": len(ids) if cost is None else cost}})
+
+
 class FakeSession:
-    def __init__(self, responses):
-        self.responses, self.calls = list(responses), []
+    """Redly(GET)は responses を順に返す。SocialData(POST)は頼まれた ID のうち remote にあるものを返す。"""
+
+    def __init__(self, responses, remote=None, sd_status=200):
+        self.responses, self.calls, self.posts = list(responses), [], []
+        self.remote, self.sd_status = remote, sd_status
 
     def get(self, url, headers=None, params=None, timeout=None):
         self.calls.append(params)
         return self.responses.pop(0)
 
+    def post(self, url, headers=None, json=None, timeout=None):
+        self.posts.append(json["ids"])
+        if self.sd_status != 200:
+            return FakeResponse(self.sd_status, {"status": "error", "message": "bad"})
+        remote = self.remote if self.remote is not None else {i: tweet(i) for i in json["ids"]}
+        return FakeResponse(200, {"tweets": [to_sd(remote[i]) for i in json["ids"] if i in remote]})
 
-def test_fetch_pages_until_done(monkeypatch):
+
+KEYS = collect.Keys("rk", "sk")
+
+
+def test_fetch_pages_until_done_and_gets_details(monkeypatch):
+    monkeypatch.setattr(xsource.time, "sleep", lambda s: None)
     monkeypatch.setattr(collect.time, "sleep", lambda s: None)
-    s = FakeSession([
-        FakeResponse(200, {"tweets": [{"id": 1}, {"id": 2}], "has_next_page": True, "next_cursor": "c1"}),
-        FakeResponse(429, {}),
-        FakeResponse(200, {"tweets": [{"id": 2}, {"id": 3}], "has_next_page": False}),
-    ])
-    tweets, calls = collect.fetch("key", "q", 100, 200, session=s)
-    assert [t["id"] for t in tweets] == [1, 2, 3]
-    assert calls == 3
+    s = FakeSession([redly([1, 2], "c1"), FakeResponse(429, {}), redly([2, 3])])
+    tweets, calls, costs = collect.fetch(KEYS, "q", 100, 200, session=s)
+    assert [t["id"] for t in tweets] == ["1", "2", "3"]
+    assert tweets[0]["author"]["userName"] == "user100"  # 中身は SocialData から、TwitterAPI.io の形で
+    assert s.posts == [["1", "2", "3"]]  # 見つけた ID をまとめて 1 回で取る
+    assert calls == 3  # Redly 2ページ + SocialData 1回(429 のやり直しは数えない)
     assert s.calls[-1]["cursor"] == "c1"
-    assert "since_time:100 until_time:200" in s.calls[0]["query"]
+    assert s.calls[0]["q"] == "q since_time:100 until_time:200"
+    assert costs == {"redly": (3, 4 * xsource.REDLY_USD_PER_CREDIT), "socialdata": (3, 3 * xsource.SD_USD_PER_ITEM)}
+
+
+def test_fetch_drops_posts_deleted_before_details(monkeypatch):
+    monkeypatch.setattr(xsource.time, "sleep", lambda s: None)
+    s = FakeSession([redly([1, 2])], remote={"2": tweet("2")})
+    tweets, _, costs = collect.fetch(KEYS, "q", 0, 1, session=s)
+    assert [t["id"] for t in tweets] == ["2"] and costs["socialdata"][0] == 1
 
 
 def test_fetch_error_raises_so_window_is_not_advanced(monkeypatch):
-    monkeypatch.setattr(collect.time, "sleep", lambda s: None)
-    s = FakeSession([FakeResponse(200, {"tweets": [{"id": 1}], "has_next_page": True, "next_cursor": "c"}), FakeResponse(401, {"error": "bad key"})])
+    monkeypatch.setattr(xsource.time, "sleep", lambda s: None)
+    s = FakeSession([redly([1], "c"), FakeResponse(401, {"error": {"code": "unauthorized", "message": "bad key"}})])
     try:
-        collect.fetch("key", "q", 0, 1, session=s)
+        collect.fetch(KEYS, "q", 0, 1, session=s)
+    except collect.TransientCollectError:
+        raise AssertionError("キーの誤りは一時的な失敗ではない")
     except collect.CollectError as e:
         assert "401" in str(e)
     else:
@@ -84,52 +119,50 @@ def test_fetch_error_raises_so_window_is_not_advanced(monkeypatch):
 
 
 def test_fetch_records_what_came_back(monkeypatch):
-    monkeypatch.setattr(collect.time, "sleep", lambda s: None)
-    s = FakeSession([FakeResponse(200, {"tweets": [], "has_next_page": False, "status": "success"})])
+    s = FakeSession([redly([])])
     diag = []
-    tweets, calls = collect.fetch("key", "q", 0, 1, session=s, diag=diag)
-    assert tweets == [] and calls == 1
-    assert diag == ["1ページ目: HTTP 200・tweets 0件・次のページ なし・status=success"]
+    tweets, calls, costs = collect.fetch(KEYS, "q", 0, 1, session=s, diag=diag)
+    assert tweets == [] and calls == 1 and s.posts == []  # 0件なら SocialData は呼ばない
+    assert diag == ["1ページ目: HTTP 200・0件・次のページ なし"]
 
 
-def test_fetch_error_inside_200_raises(monkeypatch):
-    monkeypatch.setattr(collect.time, "sleep", lambda s: None)
-    for body in ({"status": "error", "msg": "query too long"}, {"msg": "account suspended"}):
-        s = FakeSession([FakeResponse(200, body)])
-        diag = []
+def test_fetch_needs_both_keys():
+    for keys in (collect.Keys(None, "s"), collect.Keys("r", None)):
         try:
-            collect.fetch("key", "q", 0, 1, session=s, diag=diag)
+            collect.fetch(keys, "q", 0, 1, session=FakeSession([]))
         except collect.CollectError as e:
-            assert body["msg"] in str(e)
+            assert "_API_KEY" in str(e)
         else:
             raise AssertionError("CollectError が出るはず")
-        assert body["msg"] in diag[0]
 
 
-def test_fetch_missing_tweets_without_message_is_zero(monkeypatch):
-    monkeypatch.setattr(collect.time, "sleep", lambda s: None)
-    s = FakeSession([FakeResponse(200, {"has_next_page": False})])
-    diag = []
-    assert collect.fetch("key", "q", 0, 1, session=s, diag=diag) == ([], 1)
-    assert "tweets なし" in diag[0] and "返事のキー: has_next_page" in diag[0]
+def test_fetch_too_long_query_is_not_sent():
+    s = FakeSession([])
+    try:
+        collect.fetch(KEYS, "x" * 190, 0, 1, session=s)
+    except collect.CollectError as e:
+        assert "200字" in str(e)
+    else:
+        raise AssertionError("CollectError が出るはず")
+    assert s.calls == []
 
 
 class TimeoutSession:
-    """毎回タイムアウトする TwitterAPI.io の代わり。"""
+    """毎回タイムアウトする検索先の代わり。"""
 
     def __init__(self):
         self.calls = 0
 
     def get(self, url, headers=None, params=None, timeout=None):
         self.calls += 1
-        raise collect.requests.ReadTimeout("Read timed out. (read timeout=30)")
+        raise requests.ReadTimeout("Read timed out. (read timeout=30)")
 
 
 def test_fetch_timeout_is_transient_and_lists_each_try(monkeypatch):
-    monkeypatch.setattr(collect.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xsource.time, "sleep", lambda s: None)
     s = TimeoutSession()
     try:
-        collect.fetch("key", "q", 0, 1, session=s)
+        collect.fetch(KEYS, "q", 0, 1, session=s)
     except collect.TransientCollectError as e:
         assert "接続に失敗しました" in str(e)
         assert "各回: タイムアウト、タイムアウト、タイムアウト、タイムアウト" in str(e)
@@ -139,22 +172,22 @@ def test_fetch_timeout_is_transient_and_lists_each_try(monkeypatch):
 
 
 def test_fetch_busy_is_transient_and_shows_http_codes(monkeypatch):
-    monkeypatch.setattr(collect.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xsource.time, "sleep", lambda s: None)
     s = FakeSession([FakeResponse(429, {}), FakeResponse(503, {}), FakeResponse(504, {}), FakeResponse(502, {})])
     try:
-        collect.fetch("key", "q", 0, 1, session=s)
+        collect.fetch(KEYS, "q", 0, 1, session=s)
     except collect.TransientCollectError as e:
         assert "再試行後も取得できませんでした(各回: HTTP 429、HTTP 503、HTTP 504、HTTP 502)" in str(e)
     else:
         raise AssertionError("TransientCollectError が出るはず")
 
 
-def test_fetch_bad_key_is_not_transient(monkeypatch):
-    monkeypatch.setattr(collect.time, "sleep", lambda s: None)
-    s = FakeSession([FakeResponse(401, {"error": "bad key"})])
+def test_fetch_details_failure_is_not_saved(monkeypatch):
+    monkeypatch.setattr(xsource.time, "sleep", lambda s: None)
+    s = FakeSession([redly([1, 2, 3])], remote={})  # 3 件見つけたのに中身が 1 件も返らない = 向こうの不調
     try:
-        collect.fetch("key", "q", 0, 1, session=s)
-    except collect.TransientCollectError:
-        raise AssertionError("キーの誤りは一時的な失敗ではない")
-    except collect.CollectError as e:
-        assert "401" in str(e)
+        collect.fetch(KEYS, "q", 0, 1, session=s)
+    except collect.TransientCollectError as e:
+        assert "1 件も返ってきませんでした" in str(e)
+    else:
+        raise AssertionError("TransientCollectError が出るはず")

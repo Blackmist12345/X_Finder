@@ -1,7 +1,7 @@
 """手動追加: X Finder の設定で URL を貼ったポストを取り込む(Latte 決定 2026-11-16)。
 
 画面(web)は受付の表 manual_adds に 1 行書くだけ(画面の Worker には X の鍵を置かないため)。
-収集の実行のたびに、ここで受付のポストを TwitterAPI.io の Get Tweets by IDs で取り、
+収集の実行のたびに、ここで受付のポストを SocialData の tweets-by-ids で取り(2026-12-19 まで TwitterAPI.io)、
 source='manual'・status='new' で保存する。
 
   - ブラックリストの除外単語(検索除外語)も、収集時の事前フィルタ(フォロワー数など)もかけない
@@ -68,7 +68,7 @@ def run(d1, config, production, api_key, session=None, now=None):
         return []
     lines = ["", "## 手動追加", ""]
     if not api_key:
-        return lines + ["- ⚠️ TWITTERAPI_KEY が設定されていないので、手動追加のポストは次の収集で取り込みます"]
+        return lines + ["- ⚠️ SOCIALDATA_API_KEY が設定されていないので、手動追加のポストは次の収集で取り込みます"]
     now = now or store.now_iso()
 
     todo = []
@@ -93,7 +93,7 @@ def run(d1, config, production, api_key, session=None, now=None):
                              [tries, f"取りに行けませんでした(次の収集でもう一度): {str(e)[:150]}", it["post_id"]])
             return lines + [f"- ⚠️ 手動追加のポストを取りに行けませんでした: {e}"]
         usd = collect.cost_usd(returned, calls)
-        store.record_cost(d1, "twitterapi.io", returned, usd, "手動追加")
+        store.record_cost(d1, "socialdata", returned, usd, "手動追加")
         blocked = store.blacklisted_ids(d1)
         words = config.get("words", [])
         for it in todo:

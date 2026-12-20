@@ -5,7 +5,7 @@
 """
 import requests
 
-from finder import collect, store
+from finder import xsource
 
 SHORT_QUERY = '"カメラマン" "募集"'
 
@@ -30,36 +30,29 @@ def probes(query, base, since_ts, until_ts, excluded_queries=()):
 
 
 def probe(api_key, full_query, session):
-    """1ページだけ取る。返り値は (件数, いちばん新しい投稿日時, 返事の要約, 呼び出し回数)。失敗しても例外は出さない。"""
+    """1ページだけ取る(Redly)。返り値は (件数, いちばん新しい投稿日時, 返事の要約, クレジット)。失敗しても例外は出さない。"""
     try:
-        res = session.get(collect.URL, headers={"X-API-Key": api_key},
-                          params={"query": full_query, "queryType": "Latest"}, timeout=30)
-    except requests.RequestException as e:
-        return 0, None, f"接続に失敗しました: {type(e).__name__}", 1
-    try:
-        data = res.json()
-    except ValueError:
-        return 0, None, f"HTTP {res.status_code}・JSON ではない返事", 1
-    tweets = data.get("tweets") if isinstance(data, dict) else None
-    tweets = tweets if isinstance(tweets, list) else []
-    times = sorted(t for t in (store.to_iso(tw.get("createdAt")) for tw in tweets) if t)
-    return len(tweets), (times[-1] if times else None), collect.describe_response(1, res.status_code, data), 1
+        posts, nxt, credits, status, log = xsource.redly_page(api_key, full_query, None, session)
+    except xsource.SourceError as e:
+        return 0, None, str(e)[:150], 0
+    times = sorted(p.get("published_at") for p in posts if p.get("published_at"))
+    return len(posts), (times[-1] if times else None), f"HTTP {status}・{len(posts)}件・次のページ {'あり' if nxt else 'なし'}", credits
 
 
 def run(api_key, query, base, since_ts, until_ts, jst, session=None, excluded_queries=()):
-    """診断を行い、まとめ欄の行と費用(ドル)を返す。"""
+    """診断を行い、まとめ欄の行と費用(ドル)を返す。api_key は Redly のキー。"""
     if not api_key:
-        return ["## 検索の診断", "", "- TWITTERAPI_KEY が設定されていません"], 0.0
+        return ["## 検索の診断", "", "- REDLY_API_KEY が設定されていません"], 0.0
     http = session or requests.Session()
     lines = ["## 検索の診断(試し実行: 何も保存していません)", "",
              f"- 時間の指定: {jst(since_ts)} 〜 {jst(until_ts)}(日本時間)", "",
              "| 条件 | 件数 | いちばん新しいポスト(UTC) | 返事 |", "|---|---|---|---|"]
-    total_tweets = total_calls = 0
+    total_tweets = total_credits = 0
     for name, q in probes(query, base, since_ts, until_ts, excluded_queries):
-        count, newest, note, calls = probe(api_key, q, http)
+        count, newest, note, credits = probe(api_key, q, http)
         total_tweets += count
-        total_calls += calls
+        total_credits += credits
         lines.append(f"| {name} | {count}件 | {newest or '-'} | {note.replace('|', '/')} |")
-    usd = collect.cost_usd(total_tweets, total_calls)
-    lines += ["", f"- 費用: ${usd:.4f}(呼び出し {total_calls}回、返ってきたポスト {total_tweets}件)"]
+    usd = xsource.redly_usd(total_credits)
+    lines += ["", f"- 費用: ${usd:.4f}(Redly {total_credits}クレジット、返ってきたポスト {total_tweets}件)"]
     return lines, usd
