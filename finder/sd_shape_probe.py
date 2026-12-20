@@ -1,4 +1,4 @@
-"""試作: SocialData のポスト・ユーザーの項目の形を確かめる(中身は出さない、何も保存しない)。"""
+"""(2)試作: SocialData のポスト・ユーザーの項目の形を確かめる(中身は出さない、何も保存しない)。"""
 import os
 
 import requests
@@ -40,6 +40,15 @@ def main():
         res = sd.get(f"https://api.socialdata.tools/twitter/user/{r[0]['username']}", timeout=60)
         u = res.json() if res.status_code == 200 else None
         out += ["", f"### プロフィール(lit.link を書いている人、HTTP {res.status_code})"] + (shape(u, max_depth=4) if u else [])
+    out.append(f"- 返事のいちばん上の項目: {sorted(data) if isinstance(data, dict) else 'list'}")
+    users = [t.get("user") or {} for t in tweets] + ([u] if u else [])
+    def kind(v):
+        v = v or ""
+        return "t.co" if "t.co/" in v else ("http" if "http" in v else ("空" if not v else "その他"))
+    from collections import Counter
+    out.append("- 投稿者の url 欄の形: " + str(Counter(kind(x.get("url")) for x in users)))
+    out.append("- 自己紹介の中のリンクの形: " + str(Counter(kind(x.get("description")) for x in users)))
+    out.append("- 自己紹介に lit.link の文字: " + str(sum(1 for x in users if "lit.link" in (x.get("description") or ""))))
     print("\n".join(out))
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if path:
