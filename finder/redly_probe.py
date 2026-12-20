@@ -1,4 +1,4 @@
-"""(2026-12-20 15:48)試作: Redly の検索で今の収集と同じことができるかを確かめる(何も保存しない)。
+"""(2026-12-20 15:55)試作: Redly の検索で今の収集と同じことができるかを確かめる(何も保存しない)。
 
 無料分(1万クレジット)の中で、呼び出しは合計25回以内に抑える。
 公開リポジトリの Actions ログに出るので、本文・ID・アカウント名は出さず、件数と項目名だけを出す。
@@ -85,14 +85,13 @@ def main():
     d1 = ReadOnlyD1.from_env()
     config, _ = load_config(Notion(os.environ.get("NOTION_API_KEY")), d1)
     kw = config["keywords"]
-    query, _, _ = collect.build_query(kw["group_a"], kw["group_b"], config["search_excludes"])
+    query = collect.base_query(kw["group_a"], kw["group_b"])  # Redly は q が200字まで。除外語は入れず、取ったあとで取り除く
     out = ["## Redly 試作(何も保存していません)", "", f"- 検索式の長さ: {len(query)}字"]
 
     now = time.time() - 60
     since, until = int(now - 3 * 3600), int(now)
     tests = [
-        ("簡単な語1つ", "コスプレ"),
-        ("今の式(時間の指定なし)", query),
+        ("今の式(除外語なし、時間の指定なし)", query),
         ("今の式 + since_time/until_time(直近3時間)", f"{query} since_time:{since} until_time:{until}"),
     ]
     out += ["", "### 0. 書き方ごとの結果(1ページ目、最大100件)"]
@@ -113,7 +112,7 @@ def main():
                      [COMPARE_START, COMPARE_END])
     saved_ids = {str(r["id"]) for r in saved}
     s_ts, e_ts = int(ts(COMPARE_START)), int(ts(COMPARE_END))
-    found, pages, err, order_ok = search(http, budget, f"{query} since_time:{s_ts} until_time:{e_ts}", 5)
+    found, pages, err, order_ok = search(http, budget, f"{query} since_time:{s_ts} until_time:{e_ts}", 12)
     got = set(found)
     in_window = sum(1 for p in found.values() if published(p) and s_ts - 1 <= published(p) <= e_ts + 1)
     both = saved_ids & got
@@ -121,11 +120,13 @@ def main():
             f"- 時間枠: {COMPARE_START} 〜 {COMPARE_END}(UTC)",
             f"- TwitterAPI.io で保存してあった件数: {len(saved_ids)}",
             f"- Redly で取れた件数: {len(got)}(うち時間枠の中 {in_window}、ページ {pages})" + (f"、止まった理由: {err}" if err else ""),
-            f"- 両方にある: {len(both)}" + (f"(保存分の {len(both) / len(saved_ids):.0%})" if saved_ids else "")]
+            f"- 両方にある: {len(both)}" + (f"(保存分の {len(both) / len(saved_ids):.0%})" if saved_ids else ""),
+            f"- 保存分にだけある: {len(saved_ids - got)}、Redly にだけある: {len(got - saved_ids)}",
+            f"- 新しい順: {'はい' if order_ok else 'いいえ'}"]
 
     # 2. 1件ずつのポスト(画像・引用元が付くか)
     detail = None
-    for pid in sorted(saved_ids)[:2]:
+    for pid in []:
         data, err = get(http, budget, f"/x/posts/{pid}")
         out.append(f"- ポスト1件: " + (err or "取れた"))
         detail = detail or data
