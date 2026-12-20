@@ -1,4 +1,4 @@
-"""(2026-12-20 15:55)試作: Redly の検索で今の収集と同じことができるかを確かめる(何も保存しない)。
+"""(2026-12-20 16:00)試作: Redly の検索で今の収集と同じことができるかを確かめる(何も保存しない)。
 
 無料分(1万クレジット)の中で、呼び出しは合計25回以内に抑える。
 公開リポジトリの Actions ログに出るので、本文・ID・アカウント名は出さず、件数と項目名だけを出す。
@@ -123,6 +123,26 @@ def main():
             f"- 両方にある: {len(both)}" + (f"(保存分の {len(both) / len(saved_ids):.0%})" if saved_ids else ""),
             f"- 保存分にだけある: {len(saved_ids - got)}、Redly にだけある: {len(got - saved_ids)}",
             f"- 新しい順: {'はい' if order_ok else 'いいえ'}"]
+
+    # 1b. 保存分にだけあるポストが、今もXにあるか(SocialData でまとめて確かめる)
+    sd = requests.Session()
+    sd.headers.update({"Authorization": f"Bearer {os.environ.get('SOCIALDATA_API_KEY')}", "Accept": "application/json"})
+    only_saved = sorted(saved_ids - got)
+    if only_saved:
+        res = sd.post("https://api.socialdata.tools/twitter/tweets-by-ids", json={"ids": only_saved[:100]}, timeout=60)
+        alive = res.json() if res.status_code == 200 else []
+        alive = alive if isinstance(alive, list) else (alive or {}).get("tweets") or []
+        out.append(f"- 保存分にだけある {len(only_saved)}件のうち、今もXで見られる: {len(alive)}件(HTTP {res.status_code})")
+    # 1c. Redly で見つけたポストの詳細(投稿者のID・画像・引用元)を SocialData で取れるか
+    if got:
+        res = sd.post("https://api.socialdata.tools/twitter/tweets-by-ids", json={"ids": sorted(got)[:100]}, timeout=60)
+        det = res.json() if res.status_code == 200 else []
+        det = det if isinstance(det, list) else (det or {}).get("tweets") or []
+        media = sum(1 for t in det if (t.get("extended_entities") or t.get("entities") or {}).get("media"))
+        quoted = sum(1 for t in det if t.get("quoted_status"))
+        uid = sum(1 for t in det if (t.get("user") or {}).get("id_str"))
+        out.append(f"- Redly で見つけた {len(got)}件の詳細を SocialData で: {len(det)}件取れた"
+                   f"(投稿者ID {uid}、画像あり {media}、引用あり {quoted})")
 
     # 2. 1件ずつのポスト(画像・引用元が付くか)
     detail = None
