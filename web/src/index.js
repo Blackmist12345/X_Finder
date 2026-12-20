@@ -732,8 +732,8 @@ export async function getStats(db, params) {
       SUM(CASE WHEN j.reject_reason IS NULL THEN 1 ELSE 0 END) AS target
     FROM judgments j WHERE j.judged_at >= ? GROUP BY d`, since);
   const costs = await all(`SELECT ${JST_DAY("at")} AS d,
-      SUM(CASE WHEN service = 'twitterapi.io' THEN usd ELSE 0 END) AS collect_usd,
-      SUM(CASE WHEN service = 'twitterapi.io' THEN 0 ELSE usd END) AS ai_usd
+      SUM(CASE WHEN service IN ('twitterapi.io', 'redly', 'socialdata') THEN usd ELSE 0 END) AS collect_usd,
+      SUM(CASE WHEN service IN ('twitterapi.io', 'redly', 'socialdata') THEN 0 ELSE usd END) AS ai_usd
     FROM costs WHERE at >= ? GROUP BY d`, since);
   const byDay = new Map();
   for (let i = days - 1; i >= 0; i--) {

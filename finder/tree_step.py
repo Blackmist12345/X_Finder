@@ -1,6 +1,6 @@
 """遡り: N3 を通ったポストの返信元・引用元を、root まで(最大 10 段)たどって保存し、ツリー込みで N3 をもう一度かける。
 
-返信元は TwitterAPI.io の Get Tweets by IDs で 1 件ずつ取る(50 件まで 1 回にまとめる)。
+返信元は SocialData の tweets-by-ids で取る(100 件まで 1 回にまとめる。2026-12-19 まで TwitterAPI.io)。
 引用元は検索結果や取ったポストに丸ごと付いてくるので、取りに行かない。
 D1 にもうあるポストと、前に見られなかったポスト(missing_posts)は取りに行かない。
 
@@ -16,12 +16,9 @@ D1 にもうあるポストと、前に見られなかったポスト(missing_po
 import json
 import time
 
-import requests
 
-from finder import collect, filters, store
+from finder import collect, filters, store, xsource
 
-URL = "https://api.twitterapi.io/twitter/tweets"
-MAX_IDS = 50          # 1 回の問い合わせで送れる ID の上限
 MAX_DEPTH = 10        # 遡る段数の上限(Latte 決定。長いツリーは第三者どうしの雑談のことが多い)
 MAX_FETCH = 500       # 1 回の収集で取りに行くポストの上限(約 11 円)。超えた分は次の収集に回す
 MAX_POSTS = 200       # 1 回の収集で遡るポストの上限
@@ -33,39 +30,14 @@ class TreeError(Exception):
 
 
 def fetch(api_key, ids, session=None):
-    """ids のポストを {id: tweet} で返す(見られないものは入らない)。返り値は (tweets, 呼び出し回数, 返ってきた件数)。"""
-    http = session or requests.Session()
-    headers = {"X-API-Key": api_key}
-    out, calls, returned = {}, 0, 0
-    for i in range(0, len(ids), MAX_IDS):
-        part = ids[i:i + MAX_IDS]
-        data = None
-        for attempt in range(4):
-            calls += 1
-            try:
-                res = http.get(URL, headers=headers, params={"tweet_ids": ",".join(part)}, timeout=30)
-            except requests.RequestException as e:
-                if attempt == 3:
-                    raise TreeError(f"接続に失敗しました: {e}") from e
-                time.sleep(2 ** (attempt + 1))
-                continue
-            if res.status_code == 200:
-                data = res.json()
-                break
-            if res.status_code == 429 or res.status_code >= 500:
-                time.sleep(2 ** (attempt + 1))
-                continue
-            raise TreeError(f"TwitterAPI.io がエラーを返しました ({res.status_code}): {res.text[:200]}")
-        if not isinstance(data, dict) or data.get("status") != "success":
-            raise TreeError(f"TwitterAPI.io の答えが読めませんでした: {str(data)[:200]}")
-        tweets = [t for t in data.get("tweets") or [] if t.get("id")]
-        # まとめて 1 件も返ってこないのは、消えたのではなく向こうの不調のことが多い。見られない印は付けずにやめる
-        if len(part) >= 3 and not tweets:
-            raise TreeError(f"{len(part)}件まとめて 1 件も返ってきませんでした")
-        returned += len(tweets)
-        out.update({str(t["id"]): t for t in tweets})
-        time.sleep(0.5)
-    return out, calls, returned
+    """ids のポストを {id: tweet} で返す(見られないものは入らない)。返り値は (tweets, 呼び出し回数, 返ってきた件数)。
+
+    api_key は SocialData のキー。ポストは TwitterAPI.io の形に直してある(xsource.to_tio)。
+    """
+    try:
+        return xsource.lookup_tweets(api_key, ids, session)
+    except xsource.SourceError as e:
+        raise TreeError(str(e)) from e
 
 
 def _node(row):
@@ -232,7 +204,7 @@ def run(d1, config, production, api_key, session=None):
 
     usd = collect.cost_usd(returned, calls) if calls else 0
     if calls:
-        store.record_cost(d1, "twitterapi.io", returned, usd, "引用元・返信元の遡り")
+        store.record_cost(d1, "socialdata", returned, usd, "引用元・返信元の遡り")
     rate = config["basic"]["為替レート(円/ドル)"]
     with_tree = sum(1 for d in depths if d)
     lines.append(f"- 遡ったポスト {len(trees)}件(ツリーあり {with_tree}件、最大 {max(depths or [0])}件のツリー)、"
@@ -240,7 +212,7 @@ def run(d1, config, production, api_key, session=None):
     if skipped:
         lines.append(f"- ツリーに除外語があり対象外にした: {len(skipped)}件")
     if left and not api_key:
-        lines.append("- ⚠️ TWITTERAPI_KEY が設定されていないので、返信元を取りに行けないポストは遡りを待っています")
+        lines.append("- ⚠️ SOCIALDATA_API_KEY が設定されていないので、返信元を取りに行けないポストは遡りを待っています")
     elif left:
         lines.append(f"- 1 回の上限({MAX_FETCH}件)に達したので、残りは次の収集で遡ります")
     return lines

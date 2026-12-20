@@ -1,4 +1,4 @@
-"""削除ポスト確認: X Finderに出ているカードの元のポストが、まだ見られるかを TwitterAPI.io にまとめて問い合わせる。
+"""削除ポスト確認: X Finderに出ているカードの元のポストが、まだ見られるかを SocialData にまとめて問い合わせる(2026-12-19 まで TwitterAPI.io)。
 
 対象は新着・確認中のカード(連絡中・受注中・削除予定は確かめない。自分で動いている案件が勝手に移らないように)。
 画面の名前は 連絡中=accepted、受注中=hold。
@@ -8,12 +8,8 @@
 """
 import time
 
-import requests
+from finder import collect, store, xsource
 
-from finder import collect, store
-
-URL = "https://api.twitterapi.io/twitter/tweets"
-MAX_IDS = 50                 # 1 回の問い合わせで送れる ID の上限
 LAST_CHECK_KEY = "last_delete_check"
 SLACK_SECONDS = 600          # 収集は 10 分ごとなので、10 分早くても次の間隔に入れる
 LIST_DAYS = 14               # X Finderの一覧に出る日数(web/src/index.js と同じ)
@@ -40,38 +36,12 @@ def target_ids(d1, now=None):
 
 
 def lookup(api_key, ids, session=None):
-    """ids のうち、まだ見られるポストの ID の集合と、呼び出し回数を返す。"""
-    http = session or requests.Session()
-    headers = {"X-API-Key": api_key}
-    found, calls = set(), 0
-    for i in range(0, len(ids), MAX_IDS):
-        part = ids[i:i + MAX_IDS]
-        data = None
-        for attempt in range(4):
-            calls += 1
-            try:
-                res = http.get(URL, headers=headers, params={"tweet_ids": ",".join(part)}, timeout=30)
-            except requests.RequestException as e:
-                if attempt == 3:
-                    raise CheckError(f"接続に失敗しました: {e}") from e
-                time.sleep(2 ** (attempt + 1))
-                continue
-            if res.status_code == 200:
-                data = res.json()
-                break
-            if res.status_code == 429 or res.status_code >= 500:
-                time.sleep(2 ** (attempt + 1))
-                continue
-            raise CheckError(f"TwitterAPI.io がエラーを返しました ({res.status_code}): {res.text[:200]}")
-        if not isinstance(data, dict) or data.get("status") != "success":
-            raise CheckError(f"TwitterAPI.io の答えが読めませんでした: {str(data)[:200]}")
-        returned = {str(t.get("id")) for t in data.get("tweets") or [] if t.get("id")}
-        # まとめて 1 件も返ってこないのは、消えたのではなく向こうの不調のことが多い。印は付けずにやめる
-        if len(part) >= 3 and not returned:
-            raise CheckError(f"{len(part)}件まとめて 1 件も返ってきませんでした")
-        found |= returned & set(part)
-        time.sleep(0.5)
-    return found, calls
+    """ids のうち、まだ見られるポストの ID の集合と、呼び出し回数を返す(SocialData で 100 件ずつ)。"""
+    try:
+        got, calls, _ = xsource.lookup_tweets(api_key, ids, session)
+    except xsource.SourceError as e:
+        raise CheckError(str(e)) from e
+    return set(got) & set(map(str, ids)), calls
 
 
 def mark_gone(d1, ids, now=None):
@@ -98,7 +68,7 @@ def run(d1, config, production, api_key, session=None, now_ts=None):
     if not production or not due(d1, hours, now_ts):
         return []
     if not api_key:
-        return ["", "- ⚠️ 削除ポスト確認: TWITTERAPI_KEY が設定されていません"]
+        return ["", "- ⚠️ 削除ポスト確認: SOCIALDATA_API_KEY が設定されていません"]
     ids = target_ids(d1)
     if not ids:
         d1.set_meta(LAST_CHECK_KEY, now_ts or time.time())
@@ -111,7 +81,7 @@ def run(d1, config, production, api_key, session=None, now_ts=None):
     if gone:
         mark_gone(d1, gone)
     usd = collect.cost_usd(len(found), calls)
-    store.record_cost(d1, "twitterapi.io", len(found), usd, "削除ポスト確認")
+    store.record_cost(d1, "socialdata", len(found), usd, "削除ポスト確認")
     d1.set_meta(LAST_CHECK_KEY, now_ts or time.time())
     rate = config["basic"]["為替レート(円/ドル)"]
     return ["", f"- 削除ポスト確認: {len(ids)}件を確かめ、見られなくなった {len(gone)}件を削除予定へ移しました"

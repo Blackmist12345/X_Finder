@@ -36,7 +36,7 @@ def days_ago_iso(days, now=None):
 
 
 def to_iso(created_at):
-    """TwitterAPI.io の createdAt("Sat Oct 12 10:00:00 +0000 2026")を ISO 形式にする。"""
+    """ポストの createdAt(TwitterAPI.io の "Sat Oct 12 10:00:00 +0000 2026" や SocialData の ISO 形式)を ISO 形式にする。"""
     if not created_at:
         return None
     for fmt in ("%a %b %d %H:%M:%S %z %Y",):

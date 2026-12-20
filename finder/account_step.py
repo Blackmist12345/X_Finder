@@ -1,13 +1,13 @@
 """N7 参加者情報(の続き): 画像から読んだ X のアカウント(image_step)と、本文に書かれた ID(mention_step)、画面で手で直した ID のフォロワー数・フォロー数・アイコンを取る。
 
-TwitterAPI.io の Get User Info(GET /twitter/user/info?userName=ID)で 1 人ずつ調べ、結果をユーザー台帳(users)に保存する。
+SocialData のプロフィール(GET /twitter/user/{ID})で 1 人ずつ調べ(2026-12-19 まで TwitterAPI.io)、結果をユーザー台帳(users)に保存する。
 画面の「関係するアカウント」は台帳から数字とアイコンを出す。
 - 台帳にフォロワー数が入っている人や、調べてから 7 日以内の人は調べない。
 - 7 日より前に調べた人は、そのあと新しく読んだ画像・本文にまた出てきたときだけ調べ直す(同じ人を何度も取らない)。
 - いない ID(画像の読み違いなど)・凍結などの人も handle_lookups に記録し、画面に出す。
 - 画面で手で直した ID(account_fixes)も、直してから最初の収集で調べる(同じ 7 日のきまりで、最近調べた人は調べない)。
 - 失敗しても収集・判定は止めない(調べられなかった人は次の収集でもう一度)。
-料金(docs.twitterapi.io/pricing): 1 人 18 クレジット($0.00018)。
+料金(socialdata.tools/pricing): 1 人 $0.0002。
 """
 import json
 import re
@@ -16,11 +16,7 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from finder import store
-
-URL = "https://api.twitterapi.io/twitter/user/info"
-CREDITS_PER_USER = 18
-CREDITS_PER_USD = 100_000
+from finder import store, xsource
 RECHECK_DAYS = 7
 SCAN_DAYS = 2  # 画像・本文を読んだ記録のうち、候補探しで見る日数
 MAX_LOOKUPS = 100  # 1 回の実行で調べる人数の上限(約 0.27 円 × 10)。超えた分は次の収集に回す
@@ -33,7 +29,7 @@ class UserLookupError(Exception):
 
 
 def cost_usd(calls):
-    return CREDITS_PER_USER * calls / CREDITS_PER_USD
+    return xsource.sd_usd(calls)
 
 
 def _ts(iso):
@@ -91,39 +87,10 @@ def candidates(d1, now=None, limit=MAX_LOOKUPS):
 
 def fetch_user(http, api_key, handle):
     """(result, data, note) を返す。result は ok / not_found / unavailable。調べられなければ UserLookupError。"""
-    for attempt in range(3):
-        try:
-            res = http.get(URL, headers={"X-API-Key": api_key}, params={"userName": handle}, timeout=30)
-        except requests.RequestException as e:
-            if attempt == 2:
-                raise UserLookupError(f"接続に失敗しました: {e}") from e
-            time.sleep(2 ** (attempt + 1))
-            continue
-        if res.status_code == 429 or res.status_code >= 500:
-            time.sleep(2 ** (attempt + 1))
-            continue
-        if res.status_code != 200:
-            raise UserLookupError(f"TwitterAPI.io がエラーを返しました ({res.status_code}): {res.text[:200]}")
-        try:
-            data = res.json()
-        except ValueError as e:
-            raise UserLookupError(f"答えが読めませんでした: {res.text[:200]}") from e
-        # 公式の説明: いつも HTTP 200 で、status を見る。いない ID は status: error / msg: "user not found"
-        if not isinstance(data, dict):
-            raise UserLookupError(f"答えが読めませんでした: {str(data)[:200]}")
-        if data.get("status") != "success":
-            msg = str(data.get("msg") or data.get("message") or "")
-            if "not found" in msg.lower():
-                return "not_found", None, msg[:200]
-            raise UserLookupError(f"TwitterAPI.io の答え: {msg[:200]}")
-        user = data.get("data") or {}
-        # 凍結などの人は unavailable: true で、ほかの項目は入らない
-        if user.get("unavailable"):
-            return "unavailable", None, str(user.get("unavailableReason") or user.get("message") or "")[:200]
-        if not user.get("id") or user.get("followers") is None:
-            raise UserLookupError(f"プロフィールが入っていませんでした: {str(data)[:200]}")
-        return "ok", user, None
-    raise UserLookupError("混んでいて、再試行後も調べられませんでした")
+    try:
+        return xsource.lookup_user(api_key, handle, http)
+    except xsource.SourceError as e:
+        raise UserLookupError(str(e)) from e
 
 
 def run(d1, config, production, api_key, session=None, now=None):
@@ -132,7 +99,7 @@ def run(d1, config, production, api_key, session=None, now=None):
         return []
     lines = ["", "## 画像・本文から読んだアカウントのフォロワー数", ""]
     if not api_key:
-        return lines + ["- ⚠️ TWITTERAPI_KEY が登録されていないので、調べませんでした"]
+        return lines + ["- ⚠️ SOCIALDATA_API_KEY が登録されていないので、調べませんでした"]
     handles = candidates(d1, now=now)
     if not handles:
         return lines + ["- 新しく調べるアカウントはありませんでした"]
@@ -159,7 +126,7 @@ def run(d1, config, production, api_key, session=None, now=None):
         counts[result] += 1
         time.sleep(0.2)
     usd = cost_usd(calls)
-    store.record_cost(d1, "twitterapi.io", calls, usd, "画像・本文から読んだアカウントのフォロワー数")
+    store.record_cost(d1, "socialdata", calls, usd, "画像・本文から読んだアカウントのフォロワー数")
     rate = config["basic"]["為替レート(円/ドル)"]
     left = len(handles) - sum(counts.values())
     lines.append(f"- 調べた {sum(counts.values())}人(取れた {counts['ok']}人"

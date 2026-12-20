@@ -1,4 +1,5 @@
-from finder import deleted_step, store
+from finder import deleted_step, store, xsource
+from tests.conftest import SDResponse
 
 CONFIG = {"periods": {deleted_step.FREQUENCY_ITEM: 4}, "basic": {"為替レート(円/ドル)": 155}}
 
@@ -11,23 +12,18 @@ def add_case(d1, pid, state=None, collected_at=None, author="100"):
         d1.query("INSERT INTO reviews (post_id, state, opened_at, updated_at) VALUES (?, ?, 'o', 'u')", [pid, state])
 
 
-class FakeResponse:
-    def __init__(self, data, status=200):
-        self.status_code, self._data, self.text = status, data, str(data)
-
-    def json(self):
-        return self._data
-
-
 class FakeSession:
+    """SocialData の tweets-by-ids の代わり。alive にある ID だけ返す。"""
+
     def __init__(self, alive, status=200):
         self.alive, self.status, self.calls = set(alive), status, []
 
-    def get(self, url, headers=None, params=None, timeout=None):
-        ids = params["tweet_ids"].split(",")
+    def post(self, url, headers=None, json=None, timeout=None):
+        ids = [str(i) for i in json["ids"]]
         self.calls.append(ids)
-        return FakeResponse({"status": "success", "msg": "", "tweets": [{"id": i} for i in ids if i in self.alive] + [{"id": ""}]},
-                            self.status)
+        if self.status != 200:
+            return SDResponse({"status": "error", "message": "bad"}, self.status)
+        return SDResponse({"tweets": [{"id_str": i, "full_text": "", "user": {}} for i in ids if i in self.alive]})
 
 
 def states(d1):
@@ -47,7 +43,7 @@ def test_targets_new_and_checking_only(d1):
 
 
 def test_gone_posts_move_to_delete_once(d1, monkeypatch):
-    monkeypatch.setattr(deleted_step.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xsource.time, "sleep", lambda s: None)
     for pid, state in (("1", None), ("2", "checking"), ("3", None), ("4", None)):
         add_case(d1, pid, state)
     lines = deleted_step.run(d1, CONFIG, True, "k", session=FakeSession({"1", "4"}), now_ts=1000)
@@ -62,7 +58,7 @@ def test_gone_posts_move_to_delete_once(d1, monkeypatch):
 
 
 def test_waits_for_interval_and_zero_turns_off(d1, monkeypatch):
-    monkeypatch.setattr(deleted_step.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xsource.time, "sleep", lambda s: None)
     add_case(d1, "1")
     s = FakeSession({"1"})
     assert deleted_step.run(d1, CONFIG, True, "k", session=s, now_ts=10_000)
@@ -74,20 +70,20 @@ def test_waits_for_interval_and_zero_turns_off(d1, monkeypatch):
     assert deleted_step.run(d1, CONFIG, False, "k", session=s, now_ts=10**9) == []
 
 
-def test_batches_of_fifty_and_costs(d1, monkeypatch):
-    monkeypatch.setattr(deleted_step.time, "sleep", lambda s: None)
+def test_batches_of_hundred_and_costs(d1, monkeypatch):
+    monkeypatch.setattr(xsource.time, "sleep", lambda s: None)
     ids = [f"{i:03d}" for i in range(120)]
     for pid in ids:
         add_case(d1, pid)
     s = FakeSession(ids)
     deleted_step.run(d1, CONFIG, True, "k", session=s, now_ts=1)
-    assert [len(c) for c in s.calls] == [50, 50, 20]
+    assert [len(c) for c in s.calls] == [100, 20]  # SocialData は 100 件ずつ
     assert states(d1) == {}
-    assert d1.query("SELECT units FROM costs")[0]["units"] == 120
+    assert d1.query("SELECT service, units FROM costs")[0] == {"service": "socialdata", "units": 120}
 
 
 def test_empty_answer_or_error_marks_nothing(d1, monkeypatch):
-    monkeypatch.setattr(deleted_step.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xsource.time, "sleep", lambda s: None)
     for pid in ("1", "2", "3"):
         add_case(d1, pid)
     lines = deleted_step.run(d1, CONFIG, True, "k", session=FakeSession(set()), now_ts=1)

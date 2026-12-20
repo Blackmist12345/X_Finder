@@ -10,7 +10,7 @@
 | 番号 | 名前 | 場所 |
 | --- | --- | --- |
 | N1 | 設定読込 | `finder/config.py`(Notion の【1】〜【7】の表から読む。不正な値は前回の値を使う) |
-| N2 | 収集 | `finder/collect.py`(TwitterAPI.io。失敗したら検索時間枠を進めない。タイムアウト・429・5xx などの一時的な失敗は、1時間続くまでメールを出さずに終え、続いたら1回だけ失敗にして知らせる) |
+| N2 | 収集 | `finder/collect.py`・`finder/xsource.py`(Redly の検索で見つけ、SocialData で中身を取る。2026-12-19 に TwitterAPI.io が終了したため切り替え。Redly の検索式は200字までなので、入りきらない除外語は収集後に取り除く。失敗したら検索時間枠を進めない。タイムアウト・429・5xx などの一時的な失敗は、1時間続くまでメールを出さずに終え、続いたら1回だけ失敗にして知らせる) |
 | N3 | 一次フィルタ(一部) | `finder/filters.py`(リポスト・フォロワー数・入りきらなかった除外語。減点語は記録だけ) |
 | N12 | データ保存 | `finder/store.py`, `schema.sql`(Cloudflare D1) |
 | N15 | ユーザー台帳 | `finder/store.py`(投稿者・引用元・メンション先・リプライ先を登録) |
@@ -28,7 +28,8 @@ GitHub の X_Finder → Settings → Secrets and variables → Actions → New r
 
 | 名前 | 中身 |
 | --- | --- |
-| `TWITTERAPI_KEY` | TwitterAPI.io の API キー(今の仕組みと同じもの) |
+| `REDLY_API_KEY` | Redly の API キー(募集の検索に使う) |
+| `SOCIALDATA_API_KEY` | SocialData の API キー(ポストの中身・遡り・削除確認・ポストを追加・フォロワー数に使う) |
 | `ANTHROPIC_API_KEY` | Claude の API キー(判定に使う。ないと判定だけ飛ばす) |
 | `GEMINI_API_KEY` | Gemini の API キー(【4】基本設定で Gemini に切り替えたときだけ必要) |
 | `NOTION_API_KEY` | Notion のインテグレーションのキー(今の仕組みと同じもの) |

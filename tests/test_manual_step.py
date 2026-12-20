@@ -1,34 +1,19 @@
 import pytest
 
-from finder import judge_step, manual_step, store, tree_step
+from finder import judge_step, manual_step, store, tree_step, xsource
+from tests.conftest import FakeSocialData
 
 CONFIG = {"basic": {"為替レート(円/ドル)": 150}, "words": [{"word": "大阪", "category": "地方・都市名", "points": -30}]}
 NOW = "2026-11-16T00:00:00+00:00"
 
 
-class FakeResponse:
-    def __init__(self, data, status=200):
-        self.status_code, self._data, self.text = status, data, str(data)
-
-    def json(self):
-        return self._data
-
-
-class FakeSession:
-    def __init__(self, remote, status=200):
-        self.remote, self.status, self.calls = remote, status, []
-
-    def get(self, url, headers=None, params=None, timeout=None):
-        ids = params["tweet_ids"].split(",")
-        self.calls.append(ids)
-        if self.status != 200:
-            return FakeResponse({"error": "bad"}, self.status)
-        return FakeResponse({"status": "success", "tweets": [self.remote[i] for i in ids if i in self.remote]})
+class FakeSession(FakeSocialData):
+    pass
 
 
 @pytest.fixture(autouse=True)
 def no_sleep(monkeypatch):
-    monkeypatch.setattr(tree_step.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xsource.time, "sleep", lambda s: None)
 
 
 def request(d1, pid):

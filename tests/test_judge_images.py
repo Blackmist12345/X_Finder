@@ -1,6 +1,7 @@
 import re
 
 from finder import judge, judge_step, store, tree_step
+from tests.conftest import FakeSocialData
 from tests.test_judge_score import FakeResponse
 
 
@@ -83,11 +84,8 @@ def test_items_from_db_carry_post_and_tree_images(d1, make_tweet, monkeypatch):
     store.save(d1, *store.extract([make_tweet("51", inReplyToId="40", **media(img("own")))], {}))
     parent = make_tweet("40", author_id="400", **media(img("root")))
 
-    class Session:
-        def get(self, url, headers=None, params=None, timeout=None):
-            return FakeResponse(200, {"status": "success", "tweets": [parent]})
-
-    tree_step.run(d1, {"basic": {"為替レート(円/ドル)": 150}, "search_excludes": [], "words": []}, True, "key", Session())
+    tree_step.run(d1, {"basic": {"為替レート(円/ドル)": 150}, "search_excludes": [], "words": []}, True, "key",
+                  FakeSocialData({"40": parent}))
     item = judge_step.items_from_db(d1)[0]
     assert item["media"] == [img("own")]
     assert item["tree"][0]["media"] == [img("root")]

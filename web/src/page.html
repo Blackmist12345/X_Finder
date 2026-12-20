@@ -1579,7 +1579,7 @@ async function renderStats(){
     <div class="kpi"><div class="k">対象 1件あたりの費用</div><div class="v">${target?yen2(cost/target):"—"}</div><div class="s">${statsDays}日で対象 ${fmt(target)}件</div></div>
    </div>
    <div class="sec"><h3>日ごとの取得ポストと判定</h3>${barChart(d,[{key:"target",label:"対象",color:"var(--accent)"},{key:"rest",label:"そのほか取得",color:"var(--line)"}])}</div>
-   <div class="sec"><h3>日ごとの費用</h3>${barChart(d,[{key:"collect_yen",label:"収集(TwitterAPI.io)",color:"var(--muted)"},{key:"ai_yen",label:"AI 判定",color:"var(--accent)"}],{fmt:v=>yen2(v),goal:goal?goal/30:null})}</div>
+   <div class="sec"><h3>日ごとの費用</h3>${barChart(d,[{key:"collect_yen",label:"収集(Redly・SocialData)",color:"var(--muted)"},{key:"ai_yen",label:"AI 判定",color:"var(--accent)"}],{fmt:v=>yen2(v),goal:goal?goal/30:null})}</div>
    <div class="sec"><h3>今月と先月</h3><table class="cmp"><tr><th></th><th>今月</th><th>先月の同じ時点</th><th>増減</th><th>先月全体</th></tr>
     ${row("取得ポスト","fetched")}${row("判定","judged")}${row("対象","target")}${row("費用","yen",v=>yen(v),true)}</table></div>
    <div class="sec"><h3>対象の案件の種類(${statsDays}日)</h3>${hbars(st.types)}</div>
