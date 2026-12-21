@@ -27,7 +27,7 @@ def test_diag_compares_five_conditions_without_leaking_query(monkeypatch):
     assert "| 0件 |" in rows[0] and "| 1件 | 2026-12-20T00:00:00Z" in rows[2]
     assert "400" in rows[3] and "| 2件 |" in rows[4]
     assert "Q_FULL" not in text and "key" not in text.replace("キー", "")
-    assert usd == 3 * xsource.REDLY_USD_PER_CREDIT
+    assert usd == (3 + 6) * xsource.REDLY_USD_PER_CREDIT  # 1件=3クレジット(空のページは無料)
 
 
 def test_diagnose_mode_saves_nothing(wired, monkeypatch):  # noqa: F811

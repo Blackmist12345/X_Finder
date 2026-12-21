@@ -8,7 +8,7 @@ from collections import namedtuple
 
 import requests
 
-from finder import xsource
+from finder import filters, xsource
 
 # Redly の検索式は 200 字まで。時間の指定(" since_time:… until_time:…" 約44字)を足しても収まる長さにする。
 # 入りきらない除外語は収集後に取り除く。
@@ -61,11 +61,14 @@ def build_query(group_a, group_b, search_excludes, max_length=MAX_QUERY_LENGTH, 
     return query, used, overflow
 
 
-def fetch(keys, query, since_ts, until_ts, session=None, diag=None, max_pages=MAX_PAGES):
+def fetch(keys, query, since_ts, until_ts, session=None, diag=None, max_pages=MAX_PAGES,
+          pre_excludes=None, pre_skipped=None):
     """時間枠 [since_ts, until_ts) のポストをすべて取る。返り値は (tweets, calls, costs)。
 
     tweets は TwitterAPI.io の形のポスト(xsource.to_tio)。costs は {サービス名: (件数, ドル)}。
     diag にリストを渡すと、各ページの返事の要約(HTTP 状態・件数)を 1 行ずつ足す。
+    pre_excludes(除外語のリスト)を渡すと、Redly の本文で除外語に当たったポストは SocialData に
+    中身を取りに行かない(費用の節約。保存もしない)。pre_skipped にリストを渡すと (ID, 当たった語) を足す。
     """
     if not keys or not keys.redly:
         raise CollectError("REDLY_API_KEY が設定されていません")
@@ -84,9 +87,15 @@ def fetch(keys, query, since_ts, until_ts, session=None, diag=None, max_pages=MA
                             + (f"(各回: {'、'.join(log)})" if len(log) > 1 else ""))
             for p in posts:
                 pid = str(p["id"])
-                if pid not in seen:
-                    seen.add(pid)
-                    ids.append(pid)
+                if pid in seen:
+                    continue
+                seen.add(pid)
+                hits = filters.find_words(p.get("text") or "", pre_excludes or [])
+                if hits:
+                    if pre_skipped is not None:
+                        pre_skipped.append((pid, hits))
+                    continue
+                ids.append(pid)
             if not cursor or not posts:
                 break
             time.sleep(0.3)
@@ -99,5 +108,5 @@ def fetch(keys, query, since_ts, until_ts, session=None, diag=None, max_pages=MA
         raise CollectError(str(e)) from e
     # 見つけてから中身を取るまでの間に消えたポストは入らない
     tweets = [details[i] for i in ids if i in details]
-    costs = {"redly": (len(ids), xsource.redly_usd(credits)), "socialdata": (returned, xsource.sd_usd(returned))}
+    costs = {"redly": (len(seen), xsource.redly_usd(credits)), "socialdata": (returned, xsource.sd_usd(returned))}
     return tweets, calls + sd_calls, costs

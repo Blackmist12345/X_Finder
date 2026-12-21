@@ -14,7 +14,12 @@ import requests
 
 REDLY_SEARCH_URL = "https://api.redly.dev/v1/x/search/posts"
 REDLY_MAX_QUERY = 200          # Redly の q は 200 字まで
-REDLY_USD_PER_CREDIT = 0.0001  # 1 件 5 クレジット = $0.0005(SKILL.md)
+# Redly の検索は 1 件 3 クレジット、中身のあるページは最低 3 クレジット、空のページは無料
+# (https://redly.dev/twitterapi-io-alternative 「3,000 credits per 1,000 results」・管理画面の記録で確認)。
+REDLY_CREDITS_PER_RESULT = 3
+REDLY_MIN_CREDITS_PER_PAGE = 3
+# 1 クレジットの値段は買うパックで違う。80,000 クレジット $29 を少しずつ買い足す(2026-12-21 決定)。
+REDLY_USD_PER_CREDIT = 29 / 80000
 SD_BASE = "https://api.socialdata.tools"
 SD_MAX_IDS = 100               # tweets-by-ids に一度に送れる ID の上限
 SD_USD_PER_ITEM = 0.0002       # ポスト 1 件・ユーザー 1 人 $0.0002(socialdata.tools/pricing)
@@ -191,9 +196,17 @@ def redly_page(api_key, q, cursor=None, session=None):
         err = (data or {}).get("error") if isinstance(data, dict) else None
         raise SourceError(f"Redly がエラーを返しました ({status}): {str(err or data)[:200]}")
     posts = [p for p in data.get("data") or [] if p.get("id")]
-    credits = int(((data.get("usage") or {}).get("cost")) or 0)
+    # 返事の usage.cost は管理画面の請求より少なく出るので使わず、料金表どおりに数える
+    credits = redly_credits(len(posts))
     nxt = data.get("next_cursor") if data.get("has_more") else None
     return posts, nxt, credits, status, log
+
+
+def redly_credits(results):
+    """1 ページで返ってきた件数に対して請求されるクレジット。"""
+    if not results:
+        return 0
+    return max(REDLY_MIN_CREDITS_PER_PAGE, results * REDLY_CREDITS_PER_RESULT)
 
 
 def redly_usd(credits):
