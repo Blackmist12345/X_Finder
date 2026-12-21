@@ -141,10 +141,11 @@ def main():
     head = [title, "", f"- 検索時間枠: {jst(since_ts)} 〜 {jst(until_ts)}(日本時間)",
             f"- 検索除外語: 検索に入れた {len(used)}語 / 入りきらず収集後に除いた {len(overflow)}語(クエリ {len(query)}文字)"]
 
-    diag = []
+    diag, pre_skipped = [], []
     try:
         tweets, calls, costs = collect.fetch(keys, query, since_ts, until_ts, diag=diag,
-                                     max_pages=collect.BACKFILL_MAX_PAGES if backfill else collect.MAX_PAGES)
+                                     max_pages=collect.BACKFILL_MAX_PAGES if backfill else collect.MAX_PAGES,
+                                     pre_excludes=overflow, pre_skipped=pre_skipped)
     except collect.CollectError as e:
         if production:
             d1.query("UPDATE runs SET finished_at = ?, status = 'failed', note = ? WHERE id = ?", [store.now_iso(), str(e), run_id])
@@ -172,6 +173,8 @@ def main():
         warnings.append(f"ブラックリストを読めませんでした: {e}")
 
     decisions, reasons, penalty_count = {}, Counter(), Counter()
+    if pre_skipped:  # 検索の本文で除外語に当たり、中身を取りに行かなかった分(保存しない)
+        reasons["検索除外語"] += len(pre_skipped)
     min_followers = basic["最小フォロワー数"]
     for tw in fresh:
         in_blacklist = str((tw.get("author") or {}).get("id")) in blocked

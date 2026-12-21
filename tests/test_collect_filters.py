@@ -95,7 +95,8 @@ def test_fetch_pages_until_done_and_gets_details(monkeypatch):
     assert calls == 3  # Redly 2ページ + SocialData 1回(429 のやり直しは数えない)
     assert s.calls[-1]["cursor"] == "c1"
     assert s.calls[0]["q"] == "q since_time:100 until_time:200"
-    assert costs == {"redly": (3, 4 * xsource.REDLY_USD_PER_CREDIT), "socialdata": (3, 3 * xsource.SD_USD_PER_ITEM)}
+    # Redly は返ってきた件数×3クレジット(重なった ID も請求される)、SocialData は返ってきた件数
+    assert costs == {"redly": (3, 12 * xsource.REDLY_USD_PER_CREDIT), "socialdata": (3, 3 * xsource.SD_USD_PER_ITEM)}
 
 
 def test_fetch_drops_posts_deleted_before_details(monkeypatch):
@@ -116,6 +117,24 @@ def test_fetch_error_raises_so_window_is_not_advanced(monkeypatch):
         assert "401" in str(e)
     else:
         raise AssertionError("CollectError が出るはず")
+
+
+def test_fetch_skips_details_for_excluded_words(monkeypatch):
+    monkeypatch.setattr(xsource.time, "sleep", lambda s: None)
+    page = redly([1, 2, 3])
+    page._data["data"][1]["text"] = "大阪の撮影会です"
+    s = FakeSession([page])
+    skipped = []
+    tweets, _, costs = collect.fetch(KEYS, "q", 0, 1, session=s, pre_excludes=["撮影会", "京都"], pre_skipped=skipped)
+    assert s.posts == [["1", "3"]]  # 除外語に当たったポストは中身を取りに行かない
+    assert [t["id"] for t in tweets] == ["1", "3"] and skipped == [("2", ["撮影会"])]
+    assert costs["redly"][0] == 3 and costs["socialdata"][0] == 2
+
+
+def test_redly_credits_follow_price_table():
+    assert xsource.redly_credits(0) == 0
+    assert xsource.redly_credits(1) == 3
+    assert xsource.redly_credits(20) == 60
 
 
 def test_fetch_records_what_came_back(monkeypatch):
